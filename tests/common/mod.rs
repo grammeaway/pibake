@@ -372,9 +372,14 @@ pub fn write_snapshot_stage(stage: &Path) {
         pi.as_str(),
         "node_modules/@earendil-works/pi-tui",
         "node_modules/@earendil-works/pi-ai",
+        "node_modules/@earendil-works/pi-codemode",
         "node_modules/grok-mermaid",
         "node_modules/chalk",
     ] {
         write(&stage.join(package).join("package.json"), "{}");
     }
+    write(
+        &stage.join(&pi).join("package.json"),
+        r#"{"version": "1.3.0"}"#,
+    );
 }

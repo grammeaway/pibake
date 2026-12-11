@@ -39,7 +39,7 @@ impl Harness {
         }
         for name in inventory.config.iter().chain(&inventory.install_roots) {
             let (from, to) = (source.join(name), agent_dir.join(name));
-            if name == "models.json" {
+            if name == "models.json" || name == "settings.json" {
                 continue;
             }
             if from.is_dir() {
@@ -53,6 +53,19 @@ impl Harness {
         fs::write(
             agent_dir.join("models.json"),
             serde_json::to_string_pretty(&models)?,
+        )?;
+        let mut settings = read_json_or_empty(&source.join("settings.json"))?;
+        let Some(top) = settings.as_object_mut() else {
+            bail!(
+                "{} is not a JSON object",
+                source.join("settings.json").display()
+            );
+        };
+        // Pi 1.9's one-time Radius intro covers the TUI until a key press.
+        top.insert("radiusIntroShown".into(), true.into());
+        fs::write(
+            agent_dir.join("settings.json"),
+            serde_json::to_string_pretty(&settings)?,
         )?;
         Ok(Self {
             home,
@@ -99,13 +112,7 @@ impl Harness {
 
 /// The source `models.json` with the fake provider added; the user's providers stay as they are.
 fn merged_models(source: &Path, base_url: &str) -> Result<Value> {
-    let mut models: Value = match fs::read_to_string(source) {
-        Ok(text) => {
-            serde_json::from_str(&text).with_context(|| format!("parsing {}", source.display()))?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", source.display())),
-    };
+    let mut models = read_json_or_empty(source)?;
     let Some(top) = models.as_object_mut() else {
         bail!("{} is not a JSON object", source.display());
     };
@@ -120,6 +127,17 @@ fn merged_models(source: &Path, base_url: &str) -> Result<Value> {
         fake_provider::provider_entry(base_url),
     );
     Ok(models)
+}
+
+/// The JSON in `path`, or an empty object when there is no such file.
+fn read_json_or_empty(path: &Path) -> Result<Value> {
+    match fs::read_to_string(path) {
+        Ok(text) => {
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::json!({})),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
 }
 
 /// A Pi command line as given to `--pi`, e.g. `pi` or `pi -ne`.

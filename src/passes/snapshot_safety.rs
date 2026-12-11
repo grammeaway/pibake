@@ -24,7 +24,7 @@ use oxc::span::{GetSpan, SourceType};
 use serde::Deserialize;
 
 use super::{Change, Sources, line_of, parse, range, splice};
-use crate::lock::PI_PACKAGE;
+use crate::lock::{PI_PACKAGE, package_version};
 
 /// Builtins whose loading creates state a snapshot cannot hold (each checked alone on Node 26).
 pub const LAZY_BUILTINS: [&str; 6] = ["http", "https", "http2", "tls", "repl", "sqlite"];
@@ -43,6 +43,8 @@ struct Site {
     how: How,
     /// A top-level statement that reads the binding at load, and what to rerun after it.
     rerun: Option<(&'static str, &'static str)>,
+    /// The Pi version the site is gone from, moved or no longer needed; skipped from there on.
+    until: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,19 +58,21 @@ enum How {
     Statement,
 }
 
+const CODEMODE: &str = "@earendil-works/pi-codemode";
 const CALLBACK_HOST: &str =
     r#"const CALLBACK_HOST = getProviderEnvValue("PI_OAUTH_CALLBACK_HOST") || "127.0.0.1";"#;
 
 /// Pi 1.3.0's load-time reads of launch state, and its ICU objects created at load. Sites that
 /// differ only in their package are alternatives: one of them must be installed.
 /// A site whose file is not in the stage is skipped (an older Pi); the gate catches what moved.
-const SITES: [Site; 13] = [
+const SITES: [Site; 14] = [
     Site {
         package: Some("@earendil-works/pi-tui"),
         file: "dist/utils.js",
         statement: r#"const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });"#,
         how: How::Const,
         rerun: None,
+        until: None,
     },
     Site {
         package: Some("@earendil-works/pi-tui"),
@@ -76,6 +80,7 @@ const SITES: [Site; 13] = [
         statement: r#"const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });"#,
         how: How::Const,
         rerun: None,
+        until: None,
     },
     Site {
         package: PI,
@@ -83,6 +88,7 @@ const SITES: [Site; 13] = [
         statement: "const segmenter = new Intl.Segmenter();",
         how: How::Const,
         rerun: None,
+        until: None,
     },
     Site {
         package: Some("grok-mermaid"),
@@ -90,6 +96,7 @@ const SITES: [Site; 13] = [
         statement: "const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });",
         how: How::Const,
         rerun: None,
+        until: None,
     },
     // Pi 1.5.1's, renamed.
     Site {
@@ -98,6 +105,7 @@ const SITES: [Site; 13] = [
         statement: "const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });",
         how: How::Const,
         rerun: None,
+        until: None,
     },
     // From Pi 1.5.1.
     Site {
@@ -106,6 +114,16 @@ const SITES: [Site; 13] = [
         statement: r#"const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });"#,
         how: How::Const,
         rerun: None,
+        until: Some("1.9.0"),
+    },
+    // From Pi 1.9.0, moved from tool search.
+    Site {
+        package: Some(CODEMODE),
+        file: "dist/ranking.js",
+        statement: r#"const wordSegmenter = new Intl.Segmenter(undefined, { granularity: "word" });"#,
+        how: How::Const,
+        rerun: None,
+        until: None,
     },
     Site {
         package: PI,
@@ -113,6 +131,7 @@ const SITES: [Site; 13] = [
         statement: r#"const ENABLED = process.env.PI_TIMING === "1";"#,
         how: How::Const,
         rerun: None,
+        until: None,
     },
     Site {
         package: Some("@earendil-works/pi-ai"),
@@ -120,6 +139,7 @@ const SITES: [Site; 13] = [
         statement: CALLBACK_HOST,
         how: How::Const,
         rerun: None,
+        until: None,
     },
     Site {
         package: Some("@earendil-works/pi-ai"),
@@ -127,6 +147,7 @@ const SITES: [Site; 13] = [
         statement: CALLBACK_HOST,
         how: How::Const,
         rerun: None,
+        until: None,
     },
     Site {
         package: PI,
@@ -134,6 +155,7 @@ const SITES: [Site; 13] = [
         statement: "const TOOLS_DIR = getBinDir();",
         how: How::Const,
         rerun: None,
+        until: Some("1.9.0"),
     },
     Site {
         package: Some("chalk"),
@@ -141,6 +163,7 @@ const SITES: [Site; 13] = [
         statement: "if (\n\thasFlag('no-color')\n\t|| hasFlag('no-colors')\n\t|| hasFlag('color=false')\n\t|| hasFlag('color=never')\n) {\n\tflagForceColor = 0;\n} else if (\n\thasFlag('color')\n\t|| hasFlag('colors')\n\t|| hasFlag('color=true')\n\t|| hasFlag('color=always')\n) {\n\tflagForceColor = 1;\n}",
         how: How::Statement,
         rerun: None,
+        until: None,
     },
     Site {
         package: Some("chalk"),
@@ -148,6 +171,7 @@ const SITES: [Site; 13] = [
         statement: "const supportsColor = {\n\tstdout: createSupportsColor({isTTY: tty.isatty(1)}),\n\tstderr: createSupportsColor({isTTY: tty.isatty(2)}),\n};",
         how: How::InPlace,
         rerun: None,
+        until: None,
     },
     Site {
         package: Some("chalk"),
@@ -158,6 +182,7 @@ const SITES: [Site; 13] = [
             "export const chalkStderr = createChalk({level: stderrColor ? stderrColor.level : 0});",
             "chalk.level = stdoutColor ? stdoutColor.level : 0; chalkStderr.level = stderrColor ? stderrColor.level : 0;",
         )),
+        until: None,
     },
 ];
 
@@ -176,7 +201,11 @@ pub fn run(sources: &mut Sources) -> Result<Out> {
     };
     let mut by_file: BTreeMap<String, Vec<&Site>> = BTreeMap::new();
     let resolve = |p: &str| sources.resolve_package(&format!("{pi}/dist"), p);
-    for site in &SITES {
+    let pi_version = numeric(&package_version(&sources.stage().join(&pi))?);
+    for site in SITES
+        .iter()
+        .filter(|s| s.until.is_none_or(|v| pi_version < numeric(v)))
+    {
         let dir = match site.package {
             None => pi.clone(),
             Some(p) => match resolve(p) {
@@ -224,6 +253,15 @@ pub fn run(sources: &mut Sources) -> Result<Out> {
         }
     }
     Ok(out)
+}
+
+/// `1.9.0-rc.1` as `[1, 9, 0]`.
+fn numeric(version: &str) -> Vec<u64> {
+    version
+        .split(['.', '-', '+'])
+        .map_while(|p| p.parse().ok())
+        .take(3)
+        .collect()
 }
 
 fn defer(text: &str, rel: &str, sites: &[&Site]) -> Result<(String, Vec<String>)> {
@@ -348,7 +386,7 @@ struct Accepted {
 }
 
 /// Load-time reads the snapshot may keep, each with why the frozen value is the launch's too.
-const ACCEPTED: [Accepted; 14] = [
+const ACCEPTED: [Accepted; 16] = [
     Accepted {
         file: "graceful-fs/polyfills.js",
         kind: "cwd",
@@ -401,6 +439,19 @@ const ACCEPTED: [Accepted; 14] = [
         file: "@earendil-works/pi-coding-agent/dist/core/keybindings.js",
         kind: "env",
         detail: "WSL_INTEROP",
+        why: "WSL detection for default keys; the host does not change",
+    },
+    // Pi 1.8.0's `isWSL`, which reads these on a host that is not WSL.
+    Accepted {
+        file: "@earendil-works/pi-coding-agent/dist/core/keybindings.js",
+        kind: "env",
+        detail: "WSLENV",
+        why: "WSL detection for default keys; the host does not change",
+    },
+    Accepted {
+        file: "@earendil-works/pi-coding-agent/dist/core/keybindings.js",
+        kind: "fs",
+        detail: "/proc/version",
         why: "WSL detection for default keys; the host does not change",
     },
     Accepted {
@@ -568,7 +619,15 @@ mod tests {
             statement,
             how,
             rerun: None,
+            until: None,
         }
+    }
+
+    #[test]
+    fn versions_compare_numerically() {
+        assert!(numeric("1.10.0") > numeric("1.9.0"));
+        assert_eq!(numeric("1.9.0-rc.1"), numeric("1.9.0"));
+        assert!(numeric("1.8.12") < numeric("1.9.0"));
     }
 
     #[test]

@@ -23,6 +23,11 @@ fn run_bare(bin: &Path, home: &Path, args: &[&str]) -> std::process::Output {
 fn fixture_setup(root: &Path, build: &str) -> (PathBuf, PathBuf) {
     let agent = root.join("agent");
     write(&agent.join("settings.json"), "{}");
+    // From Pi 1.9.0, `--help` without a model warns on stderr, with the docs path of each build.
+    write(
+        &agent.join("models.json"),
+        r#"{"providers":{"fixture":{"baseUrl":"http://127.0.0.1:9/v1","api":"openai-completions","apiKey":"fixture","models":[{"id":"fixture-model"}]}}}"#,
+    );
     write(
         &agent.join("extensions/located.js"),
         "import { fileURLToPath } from \"node:url\";\nexport default function (pi) {\n\tpi.registerCommand(\"located\", { description: fileURLToPath(import.meta.url), handler: async () => {} });\n}\n",

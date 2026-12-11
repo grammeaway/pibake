@@ -153,7 +153,7 @@ fn node_version(output: &str) -> Result<String> {
     Ok(version.to_owned())
 }
 
-fn package_version(dir: &Path) -> Result<String> {
+pub(crate) fn package_version(dir: &Path) -> Result<String> {
     let path = dir.join("package.json");
     let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let json: Value =

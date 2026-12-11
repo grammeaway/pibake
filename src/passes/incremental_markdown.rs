@@ -12,7 +12,9 @@
 //!
 //! pi-tui 1.5.0 reuses a block's rendering itself, keyed on its source; there the pass sends only
 //! the two lexes to `pibake:markdown`. pi-tui 1.5.1 then removes comment-only HTML blocks from
-//! the tokens, which `pibake:markdown` allows for (see `lexMarkdown`).
+//! the tokens, which `pibake:markdown` allows for (see `lexMarkdown`). pi-tui 1.9.0 re-lexes only
+//! the inline text of changed blocks, but still runs marked's block pass over the whole text per
+//! delta; the pass sends its lex to `pibake:markdown` as well.
 
 use anyhow::{Result, bail};
 
@@ -149,6 +151,19 @@ const LEX_1_5_1: &str = r#"        if (!tokens) {
         // differently; such texts are rare in practice and render without reusing blocks.
         const reuseBlocks = Object.keys(tokens.links).length === 0;
 "#;
+/// pi-tui 1.9.0's, through its own `lexReusingInline`; ours is `LEX_1_5_1_OURS`.
+const LEX_1_9: &str = r#"        if (!tokens) {
+            const lexed = lexReusingInline(normalizedText, this.lexedBlocks?.deref());
+            tokens = lexed.tokens;
+            this.lexedBlocks = lexed.reusable && new WeakRef(lexed.reusable);
+            trimPartialClosingFences(tokens);
+            removeHtmlCommentBlocks(tokens);
+            this.cachedTokens = new WeakRef({ source: normalizedText, tokens });
+        }
+        // A reference link resolves through a definition anywhere in the text, so blocks with the same source can render
+        // differently; such texts are rare in practice and render without reusing blocks.
+        const reuseBlocks = Object.keys(tokens.links).length === 0;
+"#;
 const LEX_1_5_1_OURS: &str = r#"        if (!tokens) {
             tokens = __pibake_lexMarkdown(markdownParser, normalizedText, trimPartialClosingFences);
             removeHtmlCommentBlocks(tokens);
@@ -211,10 +226,14 @@ pub fn run(sources: &mut Sources) -> Result<Vec<Change>> {
         ]
     } else {
         // The newest when none matches, for `rewrite`'s error.
-        let (lex, ours) = [(LEX, LEX_OURS), (LEX_1_5_1, LEX_1_5_1_OURS)]
-            .into_iter()
-            .rfind(|(lex, _)| text.contains(lex))
-            .unwrap_or((LEX_1_5_1, LEX_1_5_1_OURS));
+        let (lex, ours) = [
+            (LEX, LEX_OURS),
+            (LEX_1_5_1, LEX_1_5_1_OURS),
+            (LEX_1_9, LEX_1_5_1_OURS),
+        ]
+        .into_iter()
+        .rfind(|(lex, _)| text.contains(lex))
+        .unwrap_or((LEX_1_9, LEX_1_5_1_OURS));
         vec![(&markdown, lex, ours, LEX_IMPORT, LEXES), mermaid_lex]
     };
     let mut changes = vec![];
@@ -292,13 +311,18 @@ mod tests {
     }
 
     #[test]
-    fn the_1_5_lexes_keep_line_numbers() {
-        for (lex, ours) in [(LEX, LEX_OURS), (LEX_1_5_1, LEX_1_5_1_OURS)] {
+    fn the_1_5_and_1_9_lexes_keep_line_numbers() {
+        for (lex, ours) in [
+            (LEX, LEX_OURS),
+            (LEX_1_5_1, LEX_1_5_1_OURS),
+            (LEX_1_9, LEX_1_5_1_OURS),
+        ] {
             let text =
                 format!("class M {{\n    render(width) {{\n{lex}        return x;\n    }}\n}}\n");
             let out = rewrite(&text, "m.js", lex, ours, LEX_IMPORT).unwrap();
             assert_eq!(out.lines().count(), text.lines().count());
             assert!(!out.contains("markdownParser.lexer("));
+            assert!(!out.contains("lexReusingInline("));
             assert!(out.contains(
                 "tokens = __pibake_lexMarkdown(markdownParser, normalizedText, trimPartialClosingFences);\n"
             ));

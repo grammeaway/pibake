@@ -159,6 +159,44 @@ fn the_sites_of_pi_1_5_1_are_deferred() {
     assert!(out.overrides[&tool].starts_with("let wordSegmenter; globalThis.__pibake_reinit("));
 }
 
+/// Pi 1.9.0 moved tool search's word segmenter into pi-codemode's ranker, and stopped reading the
+/// tools directory at load. Before 1.9.0, either change still fails the pass.
+#[test]
+fn the_sites_of_pi_1_9_are_deferred() {
+    let stage = tempfile::tempdir().unwrap();
+    common::write_snapshot_stage(stage.path());
+    let pi = stage.path().join("node_modules").join(PI_PACKAGE);
+    common::write(
+        &pi.join("dist/extensions/tool-search/tool.js"),
+        "import { searchCatalog } from \"@earendil-works/pi-codemode/discovery\";\nexport const search = searchCatalog;\n",
+    );
+    common::write(
+        &pi.join("dist/utils/tools-manager.js"),
+        "import { getBinDir } from \"../config.js\";\nexport function toolPath(name) {\n    return `${getBinDir()}/${name}`;\n}\n",
+    );
+    let ranking = "node_modules/@earendil-works/pi-codemode/dist/ranking.js";
+    common::write(
+        &stage.path().join(ranking),
+        "const wordSegmenter = new Intl.Segmenter(undefined, { granularity: \"word\" });\nexport const words = (s) => [...wordSegmenter.segment(s)];\n",
+    );
+    let err = format!("{:#}", snapshot(stage.path()).unwrap_err());
+    assert!(
+        err.contains("is not a top-level statement any more"),
+        "{err}"
+    );
+
+    common::write(&pi.join("package.json"), r#"{"version": "1.9.1"}"#);
+    let out = snapshot(stage.path()).unwrap();
+    assert!(
+        !out.overrides
+            .keys()
+            .any(|k| k.contains("tool-search") || k.contains("tools-manager")),
+        "{:?}",
+        out.overrides.keys()
+    );
+    assert!(out.overrides[ranking].starts_with("let wordSegmenter; globalThis.__pibake_reinit("));
+}
+
 /// An extension's dependency can install the package Pi used to need (grok-mermaid next to Pi
 /// 1.5.1's lovely-mermaid). Both are rewritten, and a bundle without that extension leaves it out.
 #[test]
@@ -177,7 +215,11 @@ fn installed_alternatives_are_all_deferred_and_optional() {
         "node_modules/lovely-mermaid/dist/width.js",
     ] {
         assert!(out.overrides.contains_key(rel), "{rel}");
-        assert!(out.optional.iter().any(|o| o == rel), "{rel}: {:?}", out.optional);
+        assert!(
+            out.optional.iter().any(|o| o == rel),
+            "{rel}: {:?}",
+            out.optional
+        );
     }
     assert_eq!(out.optional.len(), 2, "{:?}", out.optional);
 }

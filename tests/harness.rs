@@ -56,7 +56,7 @@ fn harness_copies_config_links_packages_and_skips_state() {
         .iter()
         .chain(&inv.install_roots)
         .cloned()
-        .chain(["models.json".to_string()])
+        .chain(["models.json".to_string(), "settings.json".to_string()])
         .collect();
     assert_eq!(staged, expected);
     for state in &inv.state {
@@ -69,7 +69,7 @@ fn harness_copies_config_links_packages_and_skips_state() {
 
     for name in &staged {
         let (from, to) = (source.join(name), agent.join(name));
-        if name == "models.json" {
+        if name == "models.json" || name == "settings.json" {
             continue;
         }
         if from.is_dir() {
@@ -94,6 +94,14 @@ fn harness_copies_config_links_packages_and_skips_state() {
         models["providers"]["local"],
         source_models["providers"]["local"]
     );
+
+    // Pi 1.9's one-time Radius intro would cover every TUI run.
+    let settings: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(agent.join("settings.json")).unwrap()).unwrap();
+    let mut source_settings: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(source.join("settings.json")).unwrap()).unwrap();
+    source_settings["radiusIntroShown"] = true.into();
+    assert_eq!(settings, source_settings);
 
     let root = harness.root().to_path_buf();
     drop(harness);
