@@ -15,8 +15,8 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail};
 use oxc::allocator::Allocator;
 use oxc::ast::ast::{
-    Argument, ArrayExpressionElement, BindingPattern, Declaration, Expression,
-    ImportDeclarationSpecifier, Statement,
+    Argument, ArrayExpressionElement, ArrowFunctionBody, ArrowFunctionExpression, BinaryOperator,
+    BindingPattern, CallExpression, Declaration, Expression, ImportDeclarationSpecifier, Statement,
 };
 use oxc::span::{GetSpan, SourceType};
 use serde_json::Value;
@@ -234,7 +234,8 @@ fn registry(text: &str, rel: &str) -> Result<BTreeMap<String, Lazy>> {
 }
 
 /// The new text of `<api>.lazy.js`, or `None` when it already is as wanted. Expects
-/// `export const <factory> = () => lazyApi(() => import("./<file>.js"));`.
+/// `export const <factory> = () => lazyApi(() => import("./<file>.js"));`, or pi-ai 1.10.0's
+/// factory taking settings (see `without_settings`), which is left out whole in the first shape.
 fn stub_lazy(
     text: &str,
     rel: &str,
@@ -270,8 +271,13 @@ fn stub_lazy(
             let Some(Expression::ArrowFunctionExpression(outer)) = &decl.init else {
                 return Err(found());
             };
-            let Some(Expression::CallExpression(call)) = outer.get_expression() else {
-                return Err(found());
+            let (call, whole) = match outer.get_expression() {
+                Some(Expression::CallExpression(call)) => (&**call, None),
+                None => match without_settings(outer) {
+                    Some(call) => (call, Some(range(outer.span))),
+                    None => return Err(found()),
+                },
+                _ => return Err(found()),
             };
             let ([Argument::ArrowFunctionExpression(inner)], Expression::Identifier(callee)) =
                 (&call.arguments[..], &call.callee)
@@ -284,16 +290,22 @@ fn stub_lazy(
             loader = Some((range(inner.span), inner.get_expression().map(|e| match e {
                 Expression::ImportExpression(i) => matches!(&i.source, Expression::StringLiteral(s) if s.value.starts_with("./")),
                 _ => false,
-            })));
+            }), whole));
         }
     }
-    let Some((span, imports)) = loader else {
+    let Some((span, imports, whole)) = loader else {
         bail!("{rel}: `export const {factory}` not found; expected {shape}");
     };
     let stubbed = text[span.clone()] == stub(api);
     match (keep, imports == Some(true), stubbed) {
         (true, true, _) | (false, _, true) => Ok(None),
-        (false, true, _) => Ok(Some(splice(text, &mut [(span, stub(api))])?)),
+        (false, true, _) => {
+            let edit = match whole {
+                Some(whole) => (whole, format!("() => {LAZY_API}({})", stub(api))),
+                None => (span, stub(api)),
+            };
+            Ok(Some(splice(text, &mut [edit])?))
+        }
         (true, _, true) => {
             bail!("{rel}: the {api} API is already stubbed out, but {SETTING} keeps it")
         }
@@ -301,6 +313,45 @@ fn stub_lazy(
             "{rel}: expected {shape}; found `{}`",
             text[span].lines().next().unwrap_or("")
         ),
+    }
+}
+
+/// `(settings) => { if (settings === undefined) return lazyApi(…); … }`: the call returned
+/// without settings.
+fn without_settings<'b, 'a>(
+    outer: &'b ArrowFunctionExpression<'a>,
+) -> Option<&'b CallExpression<'a>> {
+    let [param] = &outer.params.items[..] else {
+        return None;
+    };
+    let BindingPattern::BindingIdentifier(settings) = &param.pattern else {
+        return None;
+    };
+    let ArrowFunctionBody::FunctionBody(body) = &outer.body else {
+        return None;
+    };
+    let Statement::IfStatement(check) = body.statements.first()? else {
+        return None;
+    };
+    let Expression::BinaryExpression(test) = &check.test else {
+        return None;
+    };
+    let (Expression::Identifier(left), Expression::Identifier(right)) = (&test.left, &test.right)
+    else {
+        return None;
+    };
+    if test.operator != BinaryOperator::StrictEquality
+        || left.name != settings.name
+        || right.name != "undefined"
+    {
+        return None;
+    }
+    let Statement::ReturnStatement(ret) = &check.consequent else {
+        return None;
+    };
+    match &ret.argument {
+        Some(Expression::CallExpression(call)) => Some(call),
+        _ => None,
     }
 }
 

@@ -198,6 +198,42 @@ fn running_on_its_own_output_changes_nothing() {
     );
 }
 
+/// pi-ai 1.10.0's factory takes the provider's settings; left out, it becomes the plain stub.
+#[test]
+fn a_factory_taking_settings_is_left_out_whole() {
+    const SETTINGS_1_10: &str = "import { lazyApi } from \"./lazy.js\";\n/** The Anthropic Messages API, loaded on its first request; `settings` apply to every request. */\nexport const anthropic_messagesApi = (settings) => {\n    if (settings === undefined)\n        return lazyApi(() => import(\"./anthropic-messages.js\"));\n    let streams;\n    return lazyApi(async () => {\n        streams ??= (await import(\"./anthropic-messages.js\")).anthropicMessagesStreams(settings);\n        return streams;\n    });\n};\n//# sourceMappingURL=anthropic-messages.lazy.js.map";
+    let api = "anthropic-messages";
+    let f = Fixture::new();
+    f.write_stage(&api_file(api), SETTINGS_1_10);
+
+    let kept = f.run(Some(&[api])).unwrap();
+    assert!(!kept.overrides.contains_key(&api_file(api)));
+
+    let out = f.run(Some(&["openai-completions"])).unwrap();
+    let stubbed = &out.overrides[&api_file(api)];
+    assert_eq!(
+        stubbed,
+        &api_js(api, true).replace(
+            "\nexport const",
+            "\n/** The Anthropic Messages API, loaded on its first request; `settings` apply to every request. */\nexport const"
+        )
+    );
+    f.write_stage(&api_file(api), stubbed);
+    let again = f.run(Some(&["openai-completions"])).unwrap();
+    assert!(!again.overrides.contains_key(&api_file(api)));
+
+    // Anything else in that place still fails.
+    f.write_stage(
+        &api_file(api),
+        &SETTINGS_1_10.replace("settings === undefined", "!settings"),
+    );
+    let err = f.err(Some(&[api]));
+    assert!(
+        err.contains("expected `export const anthropic_messagesApi"),
+        "{err}"
+    );
+}
+
 #[test]
 fn unknown_apis_are_named_with_the_known_ones() {
     let f = Fixture::new();

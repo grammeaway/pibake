@@ -143,7 +143,10 @@ fn e2e_lazy_modules_bundle_and_render_as_stock() {
     }});
     write(&agent.join("models.json"), &models.to_string());
     // Pi 1.9.0 plays a one-time intro over the first interactive start.
-    write(&agent.join("settings.json"), r#"{"radiusIntroShown": true}"#);
+    write(
+        &agent.join("settings.json"),
+        r#"{"radiusIntroShown": true}"#,
+    );
     let project = root.path().join("project");
     let source = format!("[source]\nagent_dir = \"{}\"\n", agent.display());
     write(&project.join("pibake.toml"), &source);
